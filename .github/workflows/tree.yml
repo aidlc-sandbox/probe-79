@@ -7,7 +7,7 @@ permissions: {}
 jobs:
   aidlc:
     if: false
-    uses: aidlc-sandbox/aidlc/.github/workflows/aidlc.yml@code-agent-builds-the-service
+    uses: aidlc-sandbox/aidlc/.github/workflows/aidlc.yml@tune-turn-limits-from-the-run-report
     with:
       delivery: aidlc-sandbox/depreciation
     permissions:
