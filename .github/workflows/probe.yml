@@ -81,9 +81,10 @@ jobs:
           sudo useradd --no-create-home --home-dir /home/agent-containers --shell /usr/sbin/nologin agent-containers
           grep agent-containers /etc/subuid /etc/subgid
           sudo install -d -o agent-containers -g agent-containers -m 711 /home/agent-containers
-          sudo install -d -o agent-containers -g agent-containers -m 700 /home/agent-containers/run
+          runtime="/run/user/$(id -u agent-containers)"
+          sudo install -d -o agent-containers -g agent-containers -m 700 "$runtime"
           cd /
-          sudo -u agent-containers env -i HOME=/home/agent-containers XDG_RUNTIME_DIR=/home/agent-containers/run PATH=/usr/bin:/usr/sbin:/bin:/sbin \
+          sudo -u agent-containers env -i HOME=/home/agent-containers XDG_RUNTIME_DIR="$runtime" PATH=/usr/bin:/usr/sbin:/bin:/sbin \
             sh -c 'cd "$HOME" && nohup podman --cgroup-manager=cgroupfs --events-backend=file system service --time=0 unix://$HOME/podman.sock > "$HOME/service.log" 2>&1 &'
           for i in $(seq 1 60); do sudo test -S /home/agent-containers/podman.sock && break; sleep 1; done
           sudo ls -la /home/agent-containers
