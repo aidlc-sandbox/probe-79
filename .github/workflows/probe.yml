@@ -53,11 +53,13 @@ jobs:
           sudo install -d -o agent-containers -g agent-containers -m 711 /home/agent-containers
           runtime="/run/user/$(id -u agent-containers)"
           sudo install -d -o agent-containers -g agent-containers -m 700 "$runtime"
+          sudo install -d -o agent-containers -g agent-containers -m 755 /home/agent-containers/.config /home/agent-containers/.config/containers
+          printf '[containers]\nlog_driver = "k8s-file"\n[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' | sudo tee /home/agent-containers/.config/containers/containers.conf
           sudo systemd-run --quiet --unit=agent-containers --uid=agent-containers --gid=agent-containers \
             --property=ProtectSystem=strict --property=PrivateTmp=yes \
             --property=ReadWritePaths="/home/agent-containers $runtime" \
             --setenv=HOME=/home/agent-containers --setenv=XDG_RUNTIME_DIR="$runtime" --working-directory=/home/agent-containers \
-            podman --cgroup-manager=cgroupfs --events-backend=file system service --time=0 unix:///home/agent-containers/podman.sock
+            podman system service --time=0 unix:///home/agent-containers/podman.sock
           for i in $(seq 1 60); do sudo test -S /home/agent-containers/podman.sock && break; sleep 1; done
           sudo ls -la /home/agent-containers
           sudo chmod 666 /home/agent-containers/podman.sock
@@ -83,7 +85,12 @@ jobs:
           curl -sS -o /dev/null -w "[::1]: %{http_code}\n" --max-time 5 "http://[::1]:$port/"
           getent hosts localhost
           docker inspect "$id" --format '{{json .NetworkSettings.Networks}} {{.HostConfig.NetworkMode}}'
-          docker rm -f "$id"
+          docker logs "$id" 2>&1 | head -3
+          docker rm -f "$id"; echo "rm exit $?"
+          docker ps -a
+          ps -eo pid,user,label,args | grep -E "pasta|rootlessport|podman" | grep -v grep | cut -c1-200
+          sudo dmesg | grep -i -E "apparmor.*DENIED" | tail -8
+          sudo journalctl -k --no-pager | grep -i -E "apparmor.*DENIED" | tail -8
           sudo journalctl -u agent-containers --no-pager | grep -v "Copying\|Getting\|Writing" | tail -15
 
       - name: ./mvnw verify on the service, on that service
