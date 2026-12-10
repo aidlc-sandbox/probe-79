@@ -78,17 +78,17 @@ jobs:
         run: |
           set -euxo pipefail
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo useradd --create-home --home-dir /opt/agent-containers --shell /usr/sbin/nologin agent-containers
+          sudo useradd --no-create-home --home-dir /home/agent-containers --shell /usr/sbin/nologin agent-containers
           grep agent-containers /etc/subuid /etc/subgid
-          sudo chmod 755 /opt/agent-containers
-          sudo -u agent-containers mkdir -m 700 /opt/agent-containers/run
+          sudo install -d -o agent-containers -g agent-containers -m 711 /home/agent-containers
+          sudo install -d -o agent-containers -g agent-containers -m 700 /home/agent-containers/run
           cd /
-          sudo -u agent-containers -H env XDG_RUNTIME_DIR=/opt/agent-containers/run PATH=/usr/bin:/usr/sbin:/bin:/sbin \
-            sh -c 'cd /opt/agent-containers && nohup podman --cgroup-manager=cgroupfs --events-backend=file system service --time=0 unix:///opt/agent-containers/podman.sock > /opt/agent-containers/service.log 2>&1 &'
-          for i in $(seq 1 60); do [ -S /opt/agent-containers/podman.sock ] && break; sleep 1; done
-          ls -la /opt/agent-containers
-          sudo chmod 666 /opt/agent-containers/podman.sock
-          echo "DOCKER_HOST=unix:///opt/agent-containers/podman.sock" >> "$GITHUB_ENV"
+          sudo -u agent-containers env -i HOME=/home/agent-containers XDG_RUNTIME_DIR=/home/agent-containers/run PATH=/usr/bin:/usr/sbin:/bin:/sbin \
+            sh -c 'cd "$HOME" && nohup podman --cgroup-manager=cgroupfs --events-backend=file system service --time=0 unix://$HOME/podman.sock > "$HOME/service.log" 2>&1 &'
+          for i in $(seq 1 60); do sudo test -S /home/agent-containers/podman.sock && break; sleep 1; done
+          sudo ls -la /home/agent-containers
+          sudo chmod 666 /home/agent-containers/podman.sock
+          echo "DOCKER_HOST=unix:///home/agent-containers/podman.sock" >> "$GITHUB_ENV"
 
       - name: The service works for the runner
         run: |
@@ -131,4 +131,4 @@ jobs:
 
       - name: The service's log
         if: always()
-        run: sudo tail -60 /opt/agent-containers/service.log || true
+        run: sudo tail -60 /home/agent-containers/service.log || true
