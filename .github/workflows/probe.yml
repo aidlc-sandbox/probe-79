@@ -1,0 +1,135 @@
+name: probe
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  rootless:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: aidlc-sandbox/aidlc
+          sparse-checkout: product
+          path: home
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - working-directory: home
+        run: npm ci --omit=dev --ignore-scripts
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: aidlc-sandbox/depreciation-service
+          ref: 0e3755d1d1c753505576f31fed7a00689dce81fa
+          path: work
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: aidlc-sandbox/reference
+          ref: v0.6.0
+          path: reference
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Build and install the Devkit libraries locally
+        run: |
+          set -euo pipefail
+          node home/product/scripts/devkit.ts libraries reference | while read -r library; do
+            (cd "reference/$library" && ./mvnw -B -ntp -q install -DskipTests)
+          done
+
+      - name: What the runner has
+        run: |
+          set -x
+          docker version || true
+          for b in dockerd-rootless.sh dockerd-rootless-setuptool.sh rootlesskit slirp4netns newuidmap podman pasta vpnkit bwrap; do command -v "$b" || echo "no $b"; done
+          dpkg -l | grep -i -E "docker|uidmap|slirp|podman|passt|containerd" || true
+          apt-cache policy docker-ce-rootless-extras | head -5 || true
+          id
+          ls -ld /home/runner /home/runner/work /home/runner/work/_temp "$GITHUB_WORKSPACE" /run/docker.sock /var/run
+          cat /etc/subuid /etc/subgid
+          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone user.max_user_namespaces kernel.yama.ptrace_scope || true
+
+      - name: Spotless and .git/commondir
+        working-directory: work
+        run: |
+          set -uo pipefail
+          try() {
+            printf "$1" > .git/commondir
+            echo "::group::commondir = $(od -c .git/commondir | head -2 | tr '\n' ' ')"
+            ./mvnw -B -ntp spotless:check 2>&1 | grep -E "ERROR|BUILD" | head -4
+            git status --short | head -3
+            echo "::endgroup::"
+          }
+          rm -f .git/commondir; echo "no commondir:"; ./mvnw -B -ntp spotless:check 2>&1 | grep -E "ERROR|BUILD" | head -4
+          try '.'
+          try '.\n'
+          try './\n'
+          try '../.git\n'
+          try "$PWD/.git\n"
+          rm -f .git/commondir
+
+      - name: Start a rootless Docker daemon as a user of its own
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq uidmap slirp4netns bubblewrap socat
+          command -v dockerd-rootless.sh || sudo apt-get install -y -qq docker-ce-rootless-extras
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo useradd --create-home --home-dir /opt/agent-docker --shell /usr/sbin/nologin agent-docker
+          grep agent-docker /etc/subuid /etc/subgid
+          sudo chmod 755 /opt/agent-docker
+          sudo -u agent-docker mkdir -m 700 /opt/agent-docker/run
+          sudo -u agent-docker -H env XDG_RUNTIME_DIR=/opt/agent-docker/run PATH=/usr/bin:/usr/sbin:/bin:/sbin \
+            sh -c 'nohup dockerd-rootless.sh --host unix:///opt/agent-docker/docker.sock > /opt/agent-docker/dockerd.log 2>&1 &'
+          for i in $(seq 1 60); do [ -S /opt/agent-docker/docker.sock ] && sudo -u agent-docker docker -H unix:///opt/agent-docker/docker.sock info > /dev/null 2>&1 && break; sleep 1; done
+          sudo cat /opt/agent-docker/dockerd.log | tail -40
+          ls -la /opt/agent-docker
+          sudo chmod 666 /opt/agent-docker/docker.sock
+          echo "DOCKER_HOST=unix:///opt/agent-docker/docker.sock" >> "$GITHUB_ENV"
+
+      - name: The daemon works for the runner
+        run: |
+          set -x
+          docker info | grep -i -E "rootless|Storage Driver|Cgroup|Server Version|Security|userns" || true
+          docker run --rm hello-world | head -3
+
+      - name: What a container of that daemon can reach on the runner
+        run: |
+          set -x
+          PROBE_SECRET="s3cret-$RANDOM" sleep 900 &
+          pid=$!
+          echo "runner process $pid holds PROBE_SECRET"
+          docker run --rm --pid=host alpine sh -c 'ls /proc | grep -c "^[0-9]"; n=0; for p in /proc/[0-9]*; do if cat $p/environ 2>/dev/null | tr "\0" "\n" | grep -q PROBE_SECRET; then n=$((n+1)); fi; done; echo "processes whose PROBE_SECRET is readable: $n"'
+          docker run --rm --pid=host alpine sh -c "cat /proc/$pid/environ > /dev/null; echo environ exit \$?; kill -0 $pid; echo kill exit \$?; head -c 16 /proc/$pid/mem > /dev/null; echo mem exit \$?"
+          docker run --rm --privileged --pid=host -v /:/host alpine sh -c "touch /host/home/runner/probe-write; echo home write exit \$?; touch /host$GITHUB_WORKSPACE/work/probe-write; echo tree write exit \$?; touch /host$GITHUB_WORKSPACE/work/.git/hooks/pre-commit; echo hooks write exit \$?; echo x >> /host$GITHUB_ENV; echo github_env write exit \$?; cat /host/proc/$pid/environ > /dev/null; echo host proc environ exit \$?; ls /host/run/docker.sock; id"
+          docker run --rm -v /run/docker.sock:/s.sock docker:cli -H unix:///s.sock ps; echo "runner's own socket through the daemon: exit $?"
+          docker run --rm --privileged -v /:/host alpine sh -c 'chroot /host sudo -n true; echo "sudo exit $?"'
+          find /home/runner /opt /etc -maxdepth 4 -perm -o+w ! -type l 2>/dev/null | head -20
+          ls -la /home/runner/probe-write "$GITHUB_WORKSPACE/work/probe-write" 2>&1 | head
+
+      - name: A sandboxed shell like the scrub's reaches the daemon
+        run: |
+          set -x
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --unshare-user --bind /tmp /tmp --bind /home /home --ro-bind /dev/null /run/docker.sock \
+            sh -c 'id; docker info 2>&1 | grep -E "Server Version|rootless|ERROR|denied|Cannot" ; DOCKER_HOST=unix:///var/run/docker.sock docker ps 2>&1 | tail -1'
+
+      - name: ./mvnw verify on the service, on that daemon
+        working-directory: work
+        run: |
+          set -uo pipefail
+          printf '%s\n' "$PWD/.git" > .git/commondir
+          ./mvnw -B -ntp verify 2>&1 | tee "$RUNNER_TEMP/verify.log" | grep -E "Tests run:|ERROR|BUILD|WARN.*(ocker|estcontainers|yuk)|jacoco|spotless" | tail -60
+          echo "exit: ${PIPESTATUS[0]}"
+          grep -i -E "ryuk|docker host|Connected to docker" "$RUNNER_TEMP/verify.log" | head -10
+          docker ps -a --format '{{.Image}} {{.Status}}' | head
+
+      - name: The daemon's log
+        if: always()
+        run: sudo tail -60 /opt/agent-docker/dockerd.log || true
