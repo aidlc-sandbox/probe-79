@@ -83,9 +83,11 @@ jobs:
           sudo install -d -o agent-containers -g agent-containers -m 711 /home/agent-containers
           runtime="/run/user/$(id -u agent-containers)"
           sudo install -d -o agent-containers -g agent-containers -m 700 "$runtime"
-          cd /
-          sudo -u agent-containers env -i HOME=/home/agent-containers XDG_RUNTIME_DIR="$runtime" PATH=/usr/bin:/usr/sbin:/bin:/sbin \
-            sh -c 'cd "$HOME" && nohup podman --cgroup-manager=cgroupfs --events-backend=file system service --time=0 unix://$HOME/podman.sock > "$HOME/service.log" 2>&1 &'
+          sudo systemd-run --quiet --unit=agent-containers --uid=agent-containers --gid=agent-containers \
+            --property=ProtectSystem=strict --property=PrivateTmp=yes \
+            --property=ReadWritePaths="/home/agent-containers $runtime" \
+            --setenv=HOME=/home/agent-containers --setenv=XDG_RUNTIME_DIR="$runtime" --working-directory=/home/agent-containers \
+            podman --cgroup-manager=cgroupfs --events-backend=file system service --time=0 unix:///home/agent-containers/podman.sock
           for i in $(seq 1 60); do sudo test -S /home/agent-containers/podman.sock && break; sleep 1; done
           sudo ls -la /home/agent-containers
           sudo chmod 666 /home/agent-containers/podman.sock
@@ -100,7 +102,8 @@ jobs:
 
       - name: What a container of that service can reach on the runner
         run: |
-          set -x
+          set +e -x
+          ls -ld /usr/local/bin /usr/local /usr/share /opt /opt/hostedtoolcache "$(dirname "$(command -v node)")" /tmp /etc
           PROBE_SECRET="s3cret-$RANDOM" sleep 900 &
           pid=$!
           echo "runner process $pid holds PROBE_SECRET"
@@ -115,7 +118,7 @@ jobs:
 
       - name: A sandboxed shell like the scrub's reaches the service
         run: |
-          set -x
+          set +e -x
           bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --unshare-user --bind /tmp /tmp --bind /home /home --ro-bind /dev/null /run/docker.sock \
             sh -c 'id; docker info 2>&1 | grep -E "Server Version|rootless|ERROR|denied|Cannot" ; DOCKER_HOST=unix:///var/run/docker.sock docker ps 2>&1 | tail -1'
 
@@ -132,4 +135,6 @@ jobs:
 
       - name: The service's log
         if: always()
-        run: sudo tail -60 /home/agent-containers/service.log || true
+        run: |
+          sudo systemctl status agent-containers --no-pager | head -12 || true
+          sudo journalctl -u agent-containers --no-pager | tail -60 || true
