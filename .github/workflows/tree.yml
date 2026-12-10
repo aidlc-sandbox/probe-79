@@ -7,7 +7,7 @@ permissions: {}
 jobs:
   aidlc:
     if: false
-    uses: aidlc-sandbox/aidlc/.github/workflows/aidlc.yml@retrospective-claimed-when-run-code-approved
+    uses: aidlc-sandbox/aidlc/.github/workflows/aidlc.yml@evidence-pack-of-a-run
     with:
       delivery: aidlc-sandbox/depreciation
     permissions:
