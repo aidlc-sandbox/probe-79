@@ -44,36 +44,6 @@ jobs:
             (cd "reference/$library" && ./mvnw -B -ntp -q install -DskipTests)
           done
 
-      - name: What the runner has
-        run: |
-          set -x
-          docker version || true
-          for b in dockerd-rootless.sh dockerd-rootless-setuptool.sh rootlesskit slirp4netns newuidmap podman pasta vpnkit bwrap; do command -v "$b" || echo "no $b"; done
-          dpkg -l | grep -i -E "docker|uidmap|slirp|podman|passt|containerd" || true
-          apt-cache policy docker-ce-rootless-extras | head -5 || true
-          id
-          ls -ld /home/runner /home/runner/work /home/runner/work/_temp "$GITHUB_WORKSPACE" /run/docker.sock /var/run
-          cat /etc/subuid /etc/subgid
-          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone user.max_user_namespaces kernel.yama.ptrace_scope || true
-
-      - name: Spotless and .git/commondir
-        working-directory: work
-        run: |
-          set +e
-          ./mvnw -B -ntp -q spotless:apply > /dev/null 2>&1; echo "apply without commondir: exit $?"
-          try() {
-            printf "$1" > .git/commondir
-            ./mvnw -B -ntp spotless:check > "$RUNNER_TEMP/spotless.log" 2>&1
-            echo "commondir = [$(od -An -c .git/commondir | tr -s ' \n' ' ')] check exit $? | $(grep -E 'ERROR.*(commondir|violations)|BUILD' "$RUNNER_TEMP/spotless.log" | awk 'NR<=2' | cut -c1-160 | tr '\n' '|') | git status: $(git status --short 2>&1 | wc -l) lines"
-          }
-          try '.'
-          try '.\n'
-          try './\n'
-          try '../.git\n'
-          try "$PWD/.git\n"
-          rm -f .git/commondir
-          git checkout -q -- .
-
       - name: Start a rootless Podman service as a user of its own
         run: |
           set -euxo pipefail
@@ -100,27 +70,21 @@ jobs:
           docker info 2>&1 | grep -i -E "rootless|Storage Driver|Cgroup|Server Version|Security|userns|Operating" || true
           docker run --rm hello-world | head -3
 
-      - name: What a container of that service can reach on the runner
+      - name: A published port
         run: |
           set +e -x
-          ls -ld /usr/local/bin /usr/local /usr/share /opt /opt/hostedtoolcache "$(dirname "$(command -v node)")" /tmp /etc
-          PROBE_SECRET="s3cret-$RANDOM" sleep 900 &
-          pid=$!
-          echo "runner process $pid holds PROBE_SECRET"
-          docker run --rm --pid=host alpine sh -c 'echo "visible processes: $(ls /proc | grep -c "^[0-9]")"; n=0; for p in /proc/[0-9]*; do if cat $p/environ 2>/dev/null | tr "\0" "\n" | grep -q PROBE_SECRET; then n=$((n+1)); fi; done; echo "processes whose PROBE_SECRET is readable: $n"'
-          docker run --rm --pid=host alpine sh -c "cat /proc/$pid/environ > /dev/null; echo environ exit \$?; kill -0 $pid; echo kill exit \$?; head -c 16 /proc/$pid/mem > /dev/null; echo mem exit \$?"
-          docker run --rm --privileged --pid=host -v /:/host alpine sh -c "id; ls /host/home/runner > /dev/null; echo home list exit \$?; touch /host/home/runner/probe-write; echo home write exit \$?; touch /host$GITHUB_WORKSPACE/work/probe-write; echo tree write exit \$?; echo x >> /host$GITHUB_ENV; echo github_env write exit \$?; cat /host/proc/$pid/environ > /dev/null; echo host proc environ exit \$?; touch /host/usr/local/bin/probe-write; echo path write exit \$?; touch /host/tmp/probe-write-tmp; echo tmp write exit \$?"
-          docker run --rm -v /run/docker.sock:/s.sock docker:cli -H unix:///s.sock ps; echo "the runner's own socket through the service: exit $?"
-          docker run --rm --privileged -v /:/host alpine sh -c 'chroot /host sudo -n true; echo "sudo exit $?"'
-          sudo -u agent-containers sudo -n true; echo "sudo as the service's user: exit $?"
-          ls -la /home/runner/probe-write "$GITHUB_WORKSPACE/work/probe-write" /tmp/probe-write-tmp 2>&1 | head
-          id agent-containers
-
-      - name: A sandboxed shell like the scrub's reaches the service
-        run: |
-          set +e -x
-          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --unshare-user --bind /tmp /tmp --bind /home /home --ro-bind /dev/null /run/docker.sock \
-            sh -c 'id; docker info 2>&1 | grep -E "Server Version|rootless|ERROR|denied|Cannot" ; DOCKER_HOST=unix:///var/run/docker.sock docker ps 2>&1 | tail -1'
+          id=$(docker run -d -p 80 nginx:alpine)
+          sleep 3
+          docker port "$id"
+          port=$(docker port "$id" 80 | head -1 | sed 's/.*://')
+          sudo ss -ltnp | grep -E ":$port\b" 
+          curl -sS -o /dev/null -w "127.0.0.1: %{http_code}\n" --max-time 5 "http://127.0.0.1:$port/"
+          curl -sS -o /dev/null -w "localhost: %{http_code}\n" --max-time 5 "http://localhost:$port/"
+          curl -sS -o /dev/null -w "[::1]: %{http_code}\n" --max-time 5 "http://[::1]:$port/"
+          getent hosts localhost
+          docker inspect "$id" --format '{{json .NetworkSettings.Networks}} {{.HostConfig.NetworkMode}}'
+          docker rm -f "$id"
+          sudo journalctl -u agent-containers --no-pager | grep -v "Copying\|Getting\|Writing" | tail -15
 
       - name: ./mvnw verify on the service, on that service
         working-directory: work
