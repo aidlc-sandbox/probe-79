@@ -7,7 +7,7 @@ permissions: {}
 jobs:
   aidlc:
     if: false
-    uses: aidlc-sandbox/aidlc/.github/workflows/aidlc.yml@tune-turn-limits-from-the-run-report
+    uses: aidlc-sandbox/aidlc/.github/workflows/aidlc.yml@retrospective-claimed-when-run-code-approved
     with:
       delivery: aidlc-sandbox/depreciation
     permissions:
