@@ -1,0 +1,18 @@
+# Starts nothing: the job is skipped. GitHub still reads the whole tree of the stub's callee, so
+# a startup failure of the branch's workflows shows here before the merge. No secret is passed.
+name: tree
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  aidlc:
+    if: false
+    uses: aidlc-sandbox/aidlc/.github/workflows/aidlc.yml@code-agent-builds-the-service
+    with:
+      delivery: aidlc-sandbox/depreciation
+    permissions:
+      actions: read
+      checks: read
+      contents: write
+      issues: write
+      pull-requests: write
