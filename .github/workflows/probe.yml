@@ -59,77 +59,76 @@ jobs:
       - name: Spotless and .git/commondir
         working-directory: work
         run: |
-          set -uo pipefail
+          set +e
+          ./mvnw -B -ntp -q spotless:apply > /dev/null 2>&1; echo "apply without commondir: exit $?"
           try() {
             printf "$1" > .git/commondir
-            echo "::group::commondir = $(od -c .git/commondir | head -2 | tr '\n' ' ')"
-            ./mvnw -B -ntp spotless:check 2>&1 | grep -E "ERROR|BUILD" | head -4
-            git status --short | head -3
-            echo "::endgroup::"
+            ./mvnw -B -ntp spotless:check > "$RUNNER_TEMP/spotless.log" 2>&1
+            echo "commondir = [$(od -An -c .git/commondir | tr -s ' \n' ' ')] check exit $? | $(grep -E 'ERROR.*(commondir|violations)|BUILD' "$RUNNER_TEMP/spotless.log" | awk 'NR<=2' | cut -c1-160 | tr '\n' '|') | git status: $(git status --short 2>&1 | wc -l) lines"
           }
-          rm -f .git/commondir; echo "no commondir:"; ./mvnw -B -ntp spotless:check 2>&1 | grep -E "ERROR|BUILD" | head -4
           try '.'
           try '.\n'
           try './\n'
           try '../.git\n'
           try "$PWD/.git\n"
           rm -f .git/commondir
+          git checkout -q -- .
 
-      - name: Start a rootless Docker daemon as a user of its own
+      - name: Start a rootless Podman service as a user of its own
         run: |
           set -euxo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq uidmap slirp4netns bubblewrap socat
-          command -v dockerd-rootless.sh || sudo apt-get install -y -qq docker-ce-rootless-extras
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo useradd --create-home --home-dir /opt/agent-docker --shell /usr/sbin/nologin agent-docker
-          grep agent-docker /etc/subuid /etc/subgid
-          sudo chmod 755 /opt/agent-docker
-          sudo -u agent-docker mkdir -m 700 /opt/agent-docker/run
-          sudo -u agent-docker -H env XDG_RUNTIME_DIR=/opt/agent-docker/run PATH=/usr/bin:/usr/sbin:/bin:/sbin \
-            sh -c 'nohup dockerd-rootless.sh --host unix:///opt/agent-docker/docker.sock > /opt/agent-docker/dockerd.log 2>&1 &'
-          for i in $(seq 1 60); do [ -S /opt/agent-docker/docker.sock ] && sudo -u agent-docker docker -H unix:///opt/agent-docker/docker.sock info > /dev/null 2>&1 && break; sleep 1; done
-          sudo cat /opt/agent-docker/dockerd.log | tail -40
-          ls -la /opt/agent-docker
-          sudo chmod 666 /opt/agent-docker/docker.sock
-          echo "DOCKER_HOST=unix:///opt/agent-docker/docker.sock" >> "$GITHUB_ENV"
+          sudo useradd --create-home --home-dir /opt/agent-containers --shell /usr/sbin/nologin agent-containers
+          grep agent-containers /etc/subuid /etc/subgid
+          sudo chmod 755 /opt/agent-containers
+          sudo -u agent-containers mkdir -m 700 /opt/agent-containers/run
+          cd /
+          sudo -u agent-containers -H env XDG_RUNTIME_DIR=/opt/agent-containers/run PATH=/usr/bin:/usr/sbin:/bin:/sbin \
+            sh -c 'cd /opt/agent-containers && nohup podman --cgroup-manager=cgroupfs --events-backend=file system service --time=0 unix:///opt/agent-containers/podman.sock > /opt/agent-containers/service.log 2>&1 &'
+          for i in $(seq 1 60); do [ -S /opt/agent-containers/podman.sock ] && break; sleep 1; done
+          ls -la /opt/agent-containers
+          sudo chmod 666 /opt/agent-containers/podman.sock
+          echo "DOCKER_HOST=unix:///opt/agent-containers/podman.sock" >> "$GITHUB_ENV"
 
-      - name: The daemon works for the runner
+      - name: The service works for the runner
         run: |
           set -x
-          docker info | grep -i -E "rootless|Storage Driver|Cgroup|Server Version|Security|userns" || true
+          docker version | tail -12
+          docker info 2>&1 | grep -i -E "rootless|Storage Driver|Cgroup|Server Version|Security|userns|Operating" || true
           docker run --rm hello-world | head -3
 
-      - name: What a container of that daemon can reach on the runner
+      - name: What a container of that service can reach on the runner
         run: |
           set -x
           PROBE_SECRET="s3cret-$RANDOM" sleep 900 &
           pid=$!
           echo "runner process $pid holds PROBE_SECRET"
-          docker run --rm --pid=host alpine sh -c 'ls /proc | grep -c "^[0-9]"; n=0; for p in /proc/[0-9]*; do if cat $p/environ 2>/dev/null | tr "\0" "\n" | grep -q PROBE_SECRET; then n=$((n+1)); fi; done; echo "processes whose PROBE_SECRET is readable: $n"'
+          docker run --rm --pid=host alpine sh -c 'echo "visible processes: $(ls /proc | grep -c "^[0-9]")"; n=0; for p in /proc/[0-9]*; do if cat $p/environ 2>/dev/null | tr "\0" "\n" | grep -q PROBE_SECRET; then n=$((n+1)); fi; done; echo "processes whose PROBE_SECRET is readable: $n"'
           docker run --rm --pid=host alpine sh -c "cat /proc/$pid/environ > /dev/null; echo environ exit \$?; kill -0 $pid; echo kill exit \$?; head -c 16 /proc/$pid/mem > /dev/null; echo mem exit \$?"
-          docker run --rm --privileged --pid=host -v /:/host alpine sh -c "touch /host/home/runner/probe-write; echo home write exit \$?; touch /host$GITHUB_WORKSPACE/work/probe-write; echo tree write exit \$?; touch /host$GITHUB_WORKSPACE/work/.git/hooks/pre-commit; echo hooks write exit \$?; echo x >> /host$GITHUB_ENV; echo github_env write exit \$?; cat /host/proc/$pid/environ > /dev/null; echo host proc environ exit \$?; ls /host/run/docker.sock; id"
-          docker run --rm -v /run/docker.sock:/s.sock docker:cli -H unix:///s.sock ps; echo "runner's own socket through the daemon: exit $?"
+          docker run --rm --privileged --pid=host -v /:/host alpine sh -c "id; ls /host/home/runner > /dev/null; echo home list exit \$?; touch /host/home/runner/probe-write; echo home write exit \$?; touch /host$GITHUB_WORKSPACE/work/probe-write; echo tree write exit \$?; echo x >> /host$GITHUB_ENV; echo github_env write exit \$?; cat /host/proc/$pid/environ > /dev/null; echo host proc environ exit \$?; touch /host/usr/local/bin/probe-write; echo path write exit \$?; touch /host/tmp/probe-write-tmp; echo tmp write exit \$?"
+          docker run --rm -v /run/docker.sock:/s.sock docker:cli -H unix:///s.sock ps; echo "the runner's own socket through the service: exit $?"
           docker run --rm --privileged -v /:/host alpine sh -c 'chroot /host sudo -n true; echo "sudo exit $?"'
-          find /home/runner /opt /etc -maxdepth 4 -perm -o+w ! -type l 2>/dev/null | head -20
-          ls -la /home/runner/probe-write "$GITHUB_WORKSPACE/work/probe-write" 2>&1 | head
+          sudo -u agent-containers sudo -n true; echo "sudo as the service's user: exit $?"
+          ls -la /home/runner/probe-write "$GITHUB_WORKSPACE/work/probe-write" /tmp/probe-write-tmp 2>&1 | head
+          id agent-containers
 
-      - name: A sandboxed shell like the scrub's reaches the daemon
+      - name: A sandboxed shell like the scrub's reaches the service
         run: |
           set -x
           bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --unshare-user --bind /tmp /tmp --bind /home /home --ro-bind /dev/null /run/docker.sock \
             sh -c 'id; docker info 2>&1 | grep -E "Server Version|rootless|ERROR|denied|Cannot" ; DOCKER_HOST=unix:///var/run/docker.sock docker ps 2>&1 | tail -1'
 
-      - name: ./mvnw verify on the service, on that daemon
+      - name: ./mvnw verify on the service, on that service
         working-directory: work
         run: |
-          set -uo pipefail
+          set +e
           printf '%s\n' "$PWD/.git" > .git/commondir
-          ./mvnw -B -ntp verify 2>&1 | tee "$RUNNER_TEMP/verify.log" | grep -E "Tests run:|ERROR|BUILD|WARN.*(ocker|estcontainers|yuk)|jacoco|spotless" | tail -60
-          echo "exit: ${PIPESTATUS[0]}"
-          grep -i -E "ryuk|docker host|Connected to docker" "$RUNNER_TEMP/verify.log" | head -10
-          docker ps -a --format '{{.Image}} {{.Status}}' | head
+          ./mvnw -B -ntp -q spotless:apply; echo "spotless:apply exit $?"
+          ./mvnw -B -ntp verify > "$RUNNER_TEMP/verify.log" 2>&1; echo "verify exit: $?"
+          grep -E "Tests run:|ERROR|BUILD|jacoco|spotless" "$RUNNER_TEMP/verify.log" | cut -c1-300 | tail -60
+          grep -i -E "ryuk|docker host|Connected to docker|podman|Could not find" "$RUNNER_TEMP/verify.log" | cut -c1-300 | awk 'NR<=15'
+          docker ps -a --format '{{.Image}} {{.Status}}' | awk 'NR<=10'
 
-      - name: The daemon's log
+      - name: The service's log
         if: always()
-        run: sudo tail -60 /opt/agent-docker/dockerd.log || true
+        run: sudo tail -60 /opt/agent-containers/service.log || true
