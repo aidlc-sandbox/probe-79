@@ -7,7 +7,7 @@ permissions: {}
 jobs:
   aidlc:
     if: false
-    uses: aidlc-sandbox/aidlc/.github/workflows/aidlc.yml@retrospective-check
+    uses: aidlc-sandbox/aidlc/.github/workflows/aidlc.yml@retrospective-agent
     with:
       delivery: aidlc-sandbox/depreciation
     permissions:
@@ -18,6 +18,6 @@ jobs:
       pull-requests: write
   checks:
     if: false
-    uses: aidlc-sandbox/aidlc/.github/workflows/delivery-checks.yml@retrospective-check
+    uses: aidlc-sandbox/aidlc/.github/workflows/delivery-checks.yml@retrospective-agent
     permissions:
       contents: read
