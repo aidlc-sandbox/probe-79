@@ -1,0 +1,24 @@
+dist/
+coverage/
+.angular/
+node_modules/
+package-lock.json
+src/app/**/*.api.ts
+*.md
+rename*.ts
+design-system/
+# Contract copies are the approved Contracts, byte for byte: nobody formats them.
+contracts/
+# Planted by the Claude Code CLI's sandbox; not project files. The Agent's user cannot read
+# them, and Prettier would stop on them with EACCES (seen on Claude Code 2.1.337).
+/.bash_profile
+/.bashrc
+/.gitconfig
+/.gitmodules
+/.idea
+/.mcp.json
+/.profile
+/.ripgreprc
+/.vscode
+/.zprofile
+/.zshrc
